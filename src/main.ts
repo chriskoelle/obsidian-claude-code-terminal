@@ -228,7 +228,7 @@ export default class ClaudeCodePlugin extends Plugin {
 			await leaf.setViewState({
 				type: VIEW_TYPE_CLAUDE,
 				active: true,
-				state: { sessionId: randomUUID(), sessionCreated: false },
+				state: { sessionId: randomUUID() },
 			});
 		}
 
@@ -251,7 +251,7 @@ export default class ClaudeCodePlugin extends Plugin {
 		await leaf.setViewState({
 			type: VIEW_TYPE_CLAUDE,
 			active: true,
-			state: { sessionId: randomUUID(), sessionCreated: false },
+			state: { sessionId: randomUUID() },
 		});
 		workspace.revealLeaf(leaf);
 		if (leaf.view instanceof ClaudeTerminalView) {

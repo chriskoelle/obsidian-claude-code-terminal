@@ -31,16 +31,11 @@ export class ClaudeTerminalView extends ItemView {
 	/**
 	 * Stable id for claude's `--session-id`/`--resume`, persisted in the leaf
 	 * state so a restored tab resumes the same conversation. Null until the
-	 * first auto-launch generates one (or a restore hydrates it).
+	 * first auto-launch generates one (or a restore hydrates it). Whether we
+	 * resume or create is decided from the transcript on disk, not a flag —
+	 * see sessionTranscriptExists().
 	 */
 	private sessionId: string | null = null;
-	/**
-	 * Whether claude has already created this session (via `--session-id`).
-	 * A fresh session launches with `--session-id` (which errors if the id
-	 * already exists); once created we persist this so a restore uses
-	 * `--resume` instead.
-	 */
-	private sessionCreated = false;
 	/** node-pty module, required in onOpen; used by launchPty(). */
 	private ptyModule: typeof import("node-pty") | null = null;
 	/** Guards so the pty launches exactly once, only after both the terminal
@@ -69,7 +64,6 @@ export class ClaudeTerminalView extends ItemView {
 		return {
 			...super.getState(),
 			sessionId: this.sessionId,
-			sessionCreated: this.sessionCreated,
 		};
 	}
 
@@ -81,14 +75,8 @@ export class ClaudeTerminalView extends ItemView {
 	 * returns the view's live (empty) state, not the state restored from disk.
 	 */
 	async setState(state: unknown, result: ViewStateResult): Promise<void> {
-		const s = (state ?? {}) as {
-			sessionId?: string;
-			sessionCreated?: boolean;
-		};
-		if (s.sessionId) {
-			this.sessionId = s.sessionId;
-			this.sessionCreated = s.sessionCreated ?? this.sessionCreated;
-		}
+		const s = (state ?? {}) as { sessionId?: string };
+		if (s.sessionId) this.sessionId = s.sessionId;
 		this.stateReady = true;
 		await super.setState(state, result);
 		this.maybeLaunch();
@@ -271,18 +259,22 @@ export class ClaudeTerminalView extends ItemView {
 		const pty = this.ptyModule;
 		if (!pty || !this.term) return;
 
-		let newlyCreated = false;
 		let args: string[];
 		if (settings.autoLaunch) {
 			let cmd: string;
-			if (this.sessionId && this.sessionCreated) {
-				// Restored tab — resume the prior conversation.
+			if (this.sessionId && this.sessionTranscriptExists(this.sessionId)) {
+				// claude already persisted this session — resume it. (Reusing
+				// --session-id here would error with "already in use".)
 				cmd = `${settings.claudeCommand} --resume ${this.sessionId}`;
 			} else {
-				// New session — assign a stable id so it can be resumed later.
-				if (!this.sessionId) this.sessionId = randomUUID();
+				// No saved transcript yet (new tab, or a never-used session
+				// that claude never wrote): assign/keep a stable id and create
+				// it. --session-id succeeds because the id isn't in use.
+				if (!this.sessionId) {
+					this.sessionId = randomUUID();
+					this.app.workspace.requestSaveLayout();
+				}
 				cmd = `${settings.claudeCommand} --session-id ${this.sessionId}`;
-				newlyCreated = true;
 			}
 			args = ["-l", "-i", "-c", cmd];
 		} else {
@@ -302,13 +294,6 @@ export class ClaudeTerminalView extends ItemView {
 			return;
 		}
 
-		// Persist a freshly-created session's id so a future restore resumes
-		// it (with --resume) rather than retrying --session-id, which errors.
-		if (newlyCreated) {
-			this.sessionCreated = true;
-			this.app.workspace.requestSaveLayout();
-		}
-
 		this.ptyProc.onData((data) => this.term?.write(data));
 		this.ptyProc.onExit(() => {
 			this.term?.write("\r\n[process exited]\r\n");
@@ -318,6 +303,30 @@ export class ClaudeTerminalView extends ItemView {
 		} catch {
 			/* pty may have exited */
 		}
+	}
+
+	/**
+	 * Whether claude has a persisted transcript for this session id, i.e.
+	 * `--resume` will find it. claude writes the transcript only after the
+	 * first message, so a tab that was opened but never used has none — in
+	 * which case we must create rather than resume. Transcripts live at
+	 * ~/.claude/projects/<encoded-cwd>/<id>.jsonl; the id is globally unique,
+	 * so we scan the project dirs rather than reconstruct the cwd encoding.
+	 */
+	private sessionTranscriptExists(id: string): boolean {
+		const base = process.env.CLAUDE_CONFIG_DIR
+			? process.env.CLAUDE_CONFIG_DIR
+			: path.join(os.homedir(), ".claude");
+		const projects = path.join(base, "projects");
+		let dirs: string[];
+		try {
+			dirs = fs.readdirSync(projects);
+		} catch {
+			return false;
+		}
+		return dirs.some((d) =>
+			fs.existsSync(path.join(projects, d, `${id}.jsonl`)),
+		);
 	}
 
 	/**
