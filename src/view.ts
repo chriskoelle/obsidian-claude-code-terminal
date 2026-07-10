@@ -41,6 +41,12 @@ export class ClaudeTerminalView extends ItemView {
 	 * `--resume` instead.
 	 */
 	private sessionCreated = false;
+	/** node-pty module, required in onOpen; used by launchPty(). */
+	private ptyModule: typeof import("node-pty") | null = null;
+	/** Guards so the pty launches exactly once, only after both the terminal
+	 *  is built (onOpen) and the persisted state has arrived (setState). */
+	private launched = false;
+	private stateReady = false;
 	/** Process-wide sequence so concurrent sessions never collide on a
 	 *  pasted-image filename (the timestamp alone is only 1s-resolution). */
 	private static pasteSeq = 0;
@@ -67,7 +73,13 @@ export class ClaudeTerminalView extends ItemView {
 		};
 	}
 
-	/** Hydrate the session identity when a tab is restored from the layout. */
+	/**
+	 * Hydrate the session identity. This is Obsidian's channel for delivering
+	 * a restored tab's saved state, and it can run either before or after
+	 * onOpen — so the actual pty launch is gated on both completing (see
+	 * maybeLaunch). Reading leaf.getViewState() in onOpen does NOT work: it
+	 * returns the view's live (empty) state, not the state restored from disk.
+	 */
 	async setState(state: unknown, result: ViewStateResult): Promise<void> {
 		const s = (state ?? {}) as {
 			sessionId?: string;
@@ -77,7 +89,9 @@ export class ClaudeTerminalView extends ItemView {
 			this.sessionId = s.sessionId;
 			this.sessionCreated = s.sessionCreated ?? this.sessionCreated;
 		}
+		this.stateReady = true;
 		await super.setState(state, result);
+		this.maybeLaunch();
 	}
 
 	getIcon(): string {
@@ -168,75 +182,21 @@ export class ClaudeTerminalView extends ItemView {
 		// require("node-pty") resolves against Electron's internals (not the
 		// plugin folder), so we require it by absolute path. This can also fail
 		// with an ABI error after an Electron upgrade — handle both gracefully.
-		let pty: typeof import("node-pty");
 		try {
 			const pluginDir = this.plugin.getPluginDir();
 			const nodePtyPath = pluginDir
 				? path.join(pluginDir, "node_modules", "node-pty")
 				: "node-pty";
-			pty = require(nodePtyPath);
+			this.ptyModule = require(nodePtyPath);
 		} catch (err) {
 			this.showLoadError(err);
 			return;
 		}
 
-		const cwd = this.resolveCwd();
-		// Resolve this tab's persisted session identity. setState may not have
-		// run yet, so read the leaf's saved state directly as the source of
-		// truth (populated for tabs restored from a previous Obsidian run).
-		const saved = this.leaf.getViewState().state as
-			| { sessionId?: string; sessionCreated?: boolean }
-			| undefined;
-		if (saved?.sessionId) {
-			this.sessionId = saved.sessionId;
-			this.sessionCreated = saved.sessionCreated ?? false;
-		}
-
-		// On auto-launch, exec claude directly via the login+interactive shell
-		// (-lic) so it inherits the user's PATH without the shell echoing a
-		// typed "claude" command. Otherwise open a normal interactive shell.
-		let newlyCreated = false;
-		let args: string[];
-		if (settings.autoLaunch) {
-			let cmd: string;
-			if (this.sessionId && this.sessionCreated) {
-				// Restored tab — resume the prior conversation.
-				cmd = `${settings.claudeCommand} --resume ${this.sessionId}`;
-			} else {
-				// New session — assign a stable id so it can be resumed later.
-				if (!this.sessionId) this.sessionId = randomUUID();
-				cmd = `${settings.claudeCommand} --session-id ${this.sessionId}`;
-				newlyCreated = true;
-			}
-			args = ["-l", "-i", "-c", cmd];
-		} else {
-			args = ["-l"];
-		}
-		try {
-			this.ptyProc = pty.spawn(settings.shell, args, {
-				name: "xterm-256color",
-				cwd,
-				env: process.env as { [key: string]: string },
-				cols: this.term.cols,
-				rows: this.term.rows,
-			});
-		} catch (err) {
-			this.showSpawnError(err);
-			return;
-		}
-
-		// Persist a freshly-created session's id so a future restore resumes
-		// it (with --resume) rather than retrying --session-id, which errors.
-		if (newlyCreated) {
-			this.sessionCreated = true;
-			this.app.workspace.requestSaveLayout();
-		}
-
-		this.ptyProc.onData((data) => this.term?.write(data));
+		// Forward keystrokes to the pty once it exists. The pty itself is
+		// spawned in launchPty(), after the persisted session identity has
+		// arrived via setState (see maybeLaunch).
 		this.term.onData((data) => this.ptyProc?.write(data));
-		this.ptyProc.onExit(() => {
-			this.term?.write("\r\n[process exited]\r\n");
-		});
 
 		// claude sets the terminal title (OSC) to a summary of the session,
 		// e.g. "✳ Summarize README in one sentence". Use it as the tab/header
@@ -282,6 +242,82 @@ export class ClaudeTerminalView extends ItemView {
 		this.registerImageHandlers(termEl);
 
 		this.term.focus();
+
+		// The terminal is ready; launch once the session state has arrived too.
+		this.maybeLaunch();
+	}
+
+	/**
+	 * Spawn the pty exactly once, after both the terminal is built (onOpen)
+	 * and the persisted session state has arrived (setState) — either order.
+	 */
+	private maybeLaunch(): void {
+		if (this.launched || !this.stateReady || !this.term || !this.ptyModule) {
+			return;
+		}
+		this.launched = true;
+		this.launchPty();
+	}
+
+	/**
+	 * Launch the shell/claude for this session. On auto-launch, exec claude
+	 * directly via the login+interactive shell (-lic) so it inherits the
+	 * user's PATH without the shell echoing a typed "claude" command, passing
+	 * --resume for a restored session or --session-id for a fresh one.
+	 * Otherwise open a plain interactive login shell.
+	 */
+	private launchPty(): void {
+		const settings = this.plugin.settings;
+		const pty = this.ptyModule;
+		if (!pty || !this.term) return;
+
+		let newlyCreated = false;
+		let args: string[];
+		if (settings.autoLaunch) {
+			let cmd: string;
+			if (this.sessionId && this.sessionCreated) {
+				// Restored tab — resume the prior conversation.
+				cmd = `${settings.claudeCommand} --resume ${this.sessionId}`;
+			} else {
+				// New session — assign a stable id so it can be resumed later.
+				if (!this.sessionId) this.sessionId = randomUUID();
+				cmd = `${settings.claudeCommand} --session-id ${this.sessionId}`;
+				newlyCreated = true;
+			}
+			args = ["-l", "-i", "-c", cmd];
+		} else {
+			args = ["-l"];
+		}
+
+		try {
+			this.ptyProc = pty.spawn(settings.shell, args, {
+				name: "xterm-256color",
+				cwd: this.resolveCwd(),
+				env: process.env as { [key: string]: string },
+				cols: this.term.cols,
+				rows: this.term.rows,
+			});
+		} catch (err) {
+			this.showSpawnError(err);
+			return;
+		}
+
+		// Persist a freshly-created session's id so a future restore resumes
+		// it (with --resume) rather than retrying --session-id, which errors.
+		if (newlyCreated) {
+			this.sessionCreated = true;
+			this.app.workspace.requestSaveLayout();
+		}
+
+		this.ptyProc.onData((data) => this.term?.write(data));
+		this.ptyProc.onExit(() => {
+			this.term?.write("\r\n[process exited]\r\n");
+		});
+		try {
+			this.ptyProc.resize(this.term.cols, this.term.rows);
+		} catch {
+			/* pty may have exited */
+		}
 	}
 
 	/**
@@ -419,6 +455,8 @@ export class ClaudeTerminalView extends ItemView {
 		this.fitAddon = null;
 		this.headerTitleEl = null;
 		this.headerIconEl = null;
+		this.ptyModule = null;
+		this.launched = false;
 
 		// Closing a session tab (e.g. Cmd+W) otherwise drops focus to the
 		// editor; hop to another open session if one remains. Deferred so it
