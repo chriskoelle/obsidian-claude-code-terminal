@@ -18,6 +18,9 @@ import {
 export default class ClaudeCodePlugin extends Plugin {
 	settings: ClaudeCodeSettings = DEFAULT_SETTINGS;
 	private ribbonIconEl: HTMLElement | null = null;
+	/** True while the plugin is unloading, so per-view onClose handlers don't
+	 *  try to re-focus during the mass detach. */
+	private unloading = false;
 
 	async onload(): Promise<void> {
 		await this.loadSettings();
@@ -191,7 +194,24 @@ export default class ClaudeCodePlugin extends Plugin {
 	}
 
 	async onunload(): Promise<void> {
+		this.unloading = true;
 		this.app.workspace.detachLeavesOfType(VIEW_TYPE_CLAUDE);
+	}
+
+	/**
+	 * After a session tab closes (e.g. Cmd+W), keep focus in the terminal by
+	 * moving to another open Claude session instead of letting Obsidian drop
+	 * focus to the editor. No-op if none remain or the plugin is unloading.
+	 */
+	focusAnotherSession(): void {
+		if (this.unloading) return;
+		const leaves = this.app.workspace.getLeavesOfType(VIEW_TYPE_CLAUDE);
+		if (leaves.length === 0) return;
+		const target = leaves[leaves.length - 1];
+		void this.app.workspace.revealLeaf(target);
+		if (target.view instanceof ClaudeTerminalView) {
+			target.view.focusTerminal();
+		}
 	}
 
 	async activateView(): Promise<void> {

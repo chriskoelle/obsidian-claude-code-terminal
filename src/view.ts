@@ -350,6 +350,11 @@ export class ClaudeTerminalView extends ItemView {
 		this.fitAddon = null;
 		this.headerTitleEl = null;
 		this.headerIconEl = null;
+
+		// Closing a session tab (e.g. Cmd+W) otherwise drops focus to the
+		// editor; hop to another open session if one remains. Deferred so it
+		// runs after Obsidian finishes its own post-close focus handling.
+		window.setTimeout(() => this.plugin.focusAnotherSession(), 0);
 	}
 
 	/** Focus the terminal input so keystrokes go straight to Claude. */
