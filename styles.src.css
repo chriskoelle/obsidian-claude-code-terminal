@@ -38,6 +38,34 @@
 	height: 15px;
 }
 
+.claude-terminal-header-title {
+	flex: 1 1 auto;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* "+" new-session button, pushed to the right by the flexing title. */
+.claude-terminal-header-action {
+	flex: 0 0 auto;
+	display: flex;
+	align-items: center;
+	cursor: pointer;
+	border-radius: var(--radius-s);
+	padding: 2px;
+	color: var(--text-muted);
+}
+
+.claude-terminal-header-action:hover {
+	color: var(--text-normal);
+	background-color: var(--background-modifier-hover);
+}
+
+.claude-terminal-header-action .svg-icon {
+	width: 15px;
+	height: 15px;
+}
+
 .claude-terminal {
 	flex: 1 1 auto;
 	min-height: 0;

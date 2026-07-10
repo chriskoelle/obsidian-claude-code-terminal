@@ -23,6 +23,12 @@ export class ClaudeTerminalView extends ItemView {
 	private ptyProc: IPty | null = null;
 	private resizeObserver: ResizeObserver | null = null;
 	private headerIconEl: HTMLElement | null = null;
+	private headerTitleEl: HTMLElement | null = null;
+	/** Title claude sets via OSC (a summary of the session), or null. */
+	private sessionTitle: string | null = null;
+	/** Process-wide sequence so concurrent sessions never collide on a
+	 *  pasted-image filename (the timestamp alone is only 1s-resolution). */
+	private static pasteSeq = 0;
 
 	constructor(leaf: WorkspaceLeaf, plugin: ClaudeCodePlugin) {
 		super(leaf);
@@ -34,7 +40,7 @@ export class ClaudeTerminalView extends ItemView {
 	}
 
 	getDisplayText(): string {
-		return "Claude Code";
+		return this.sessionTitle ?? "Claude Code";
 	}
 
 	getIcon(): string {
@@ -51,6 +57,16 @@ export class ClaudeTerminalView extends ItemView {
 		(this.leaf as unknown as { updateHeader?: () => void }).updateHeader?.();
 	}
 
+	/** Update the tab and in-panel header to reflect the session title. */
+	private setSessionTitle(title: string | null): void {
+		if (title === this.sessionTitle) return;
+		this.sessionTitle = title;
+		const display = this.getDisplayText();
+		if (this.headerTitleEl) this.headerTitleEl.setText(display);
+		// Nudge Obsidian to re-read getDisplayText() for the tab header.
+		(this.leaf as unknown as { updateHeader?: () => void }).updateHeader?.();
+	}
+
 	async onOpen(): Promise<void> {
 		const settings = this.plugin.settings;
 		const container = this.contentEl;
@@ -62,9 +78,29 @@ export class ClaudeTerminalView extends ItemView {
 			cls: "claude-terminal-header-icon",
 		});
 		setIcon(this.headerIconEl, lucideIconId(this.plugin.settings.icon));
-		header.createSpan({
+		this.headerTitleEl = header.createSpan({
 			cls: "claude-terminal-header-title",
-			text: "Claude Code",
+			text: this.getDisplayText(),
+		});
+
+		// "+" opens another independent session as a sibling sidebar tab.
+		const newBtn = header.createSpan({
+			cls: "claude-terminal-header-action",
+			attr: { "aria-label": "New Claude Code session" },
+		});
+		setIcon(newBtn, "plus");
+		this.registerDomEvent(newBtn, "click", () => {
+			void this.plugin.newSession();
+		});
+
+		// "×" closes this session (detaching the leaf kills its pty via onClose).
+		const closeBtn = header.createSpan({
+			cls: "claude-terminal-header-action",
+			attr: { "aria-label": "Close this session" },
+		});
+		setIcon(closeBtn, "x");
+		this.registerDomEvent(closeBtn, "click", () => {
+			this.leaf.detach();
 		});
 
 		const termEl = container.createDiv({ cls: "claude-terminal" });
@@ -131,6 +167,16 @@ export class ClaudeTerminalView extends ItemView {
 		this.term.onData((data) => this.ptyProc?.write(data));
 		this.ptyProc.onExit(() => {
 			this.term?.write("\r\n[process exited]\r\n");
+		});
+
+		// claude sets the terminal title (OSC) to a summary of the session,
+		// e.g. "✳ Summarize README in one sentence". Use it as the tab/header
+		// title so multiple sessions are distinguishable. Strip the leading
+		// status glyph (✳ idle, braille spinner frames while busy) so the tab
+		// doesn't flicker as claude animates it.
+		this.term.onTitleChange((raw) => {
+			const cleaned = raw.replace(/^[\s✳⠀-⣿]+/u, "").trim();
+			this.setSessionTitle(cleaned || null);
 		});
 
 		this.resizeObserver = new ResizeObserver(() => {
@@ -230,7 +276,8 @@ export class ClaudeTerminalView extends ItemView {
 				? path.join(os.tmpdir(), "claude")
 				: "/tmp/claude";
 		fs.mkdirSync(dir, { recursive: true });
-		const dest = path.join(dir, `paste-${this.timestamp()}.${ext}`);
+		const seq = ClaudeTerminalView.pasteSeq++;
+		const dest = path.join(dir, `paste-${this.timestamp()}-${seq}.${ext}`);
 		fs.writeFileSync(dest, buf);
 		return dest;
 	}
@@ -282,6 +329,8 @@ export class ClaudeTerminalView extends ItemView {
 		this.term?.dispose();
 		this.term = null;
 		this.fitAddon = null;
+		this.headerTitleEl = null;
+		this.headerIconEl = null;
 	}
 
 	/** Focus the terminal input so keystrokes go straight to Claude. */

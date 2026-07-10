@@ -44,6 +44,14 @@ export default class ClaudeCodePlugin extends Plugin {
 		});
 
 		this.addCommand({
+			id: "new-claude-code-session",
+			name: "New Claude Code session",
+			callback: () => {
+				void this.newSession();
+			},
+		});
+
+		this.addCommand({
 			id: "rebuild-claude-code-node-pty",
 			name: "Rebuild Claude Code terminal (node-pty)",
 			callback: () => {
@@ -163,6 +171,23 @@ export default class ClaudeCodePlugin extends Plugin {
 			await leaf.setViewState({ type: VIEW_TYPE_CLAUDE, active: true });
 		}
 
+		workspace.revealLeaf(leaf);
+		if (leaf.view instanceof ClaudeTerminalView) {
+			leaf.view.focusTerminal();
+		}
+	}
+
+	/**
+	 * Open an additional, independent Claude session. Unlike activateView()
+	 * (which reveals/reuses the existing panel), this always creates a new
+	 * leaf in the right sidebar — Obsidian stacks it as a sibling tab, and
+	 * each ClaudeTerminalView spawns its own pty.
+	 */
+	async newSession(): Promise<void> {
+		const { workspace } = this.app;
+		const leaf = workspace.getRightLeaf(true);
+		if (!leaf) return;
+		await leaf.setViewState({ type: VIEW_TYPE_CLAUDE, active: true });
 		workspace.revealLeaf(leaf);
 		if (leaf.view instanceof ClaudeTerminalView) {
 			leaf.view.focusTerminal();
