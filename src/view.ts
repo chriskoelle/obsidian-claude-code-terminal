@@ -179,6 +179,25 @@ export class ClaudeTerminalView extends ItemView {
 			this.setSessionTitle(cleaned || null);
 		});
 
+		// macOS Cmd+Backspace should clear the line like a native input, but
+		// xterm treats Cmd as Meta and emits nothing for it. Translate it to
+		// Ctrl+U (kill line) ourselves — zsh binds Ctrl+U to kill-whole-line
+		// and claude's prompt honors it too.
+		this.term.attachCustomKeyEventHandler((e) => {
+			if (
+				e.type === "keydown" &&
+				e.metaKey &&
+				!e.ctrlKey &&
+				!e.altKey &&
+				e.key === "Backspace"
+			) {
+				this.ptyProc?.write("\x15");
+				e.preventDefault();
+				return false;
+			}
+			return true;
+		});
+
 		this.resizeObserver = new ResizeObserver(() => {
 			this.safeFit();
 			if (this.term && this.ptyProc) {
