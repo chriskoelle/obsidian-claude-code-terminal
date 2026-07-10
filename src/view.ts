@@ -4,12 +4,14 @@ import {
 	FileSystemAdapter,
 	Notice,
 	setIcon,
+	type ViewStateResult,
 } from "obsidian";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import * as path from "path";
 import * as os from "os";
 import * as fs from "fs";
+import { randomUUID } from "crypto";
 import type { IPty } from "node-pty";
 import type ClaudeCodePlugin from "./main";
 import { lucideIconId } from "./settings";
@@ -26,6 +28,19 @@ export class ClaudeTerminalView extends ItemView {
 	private headerTitleEl: HTMLElement | null = null;
 	/** Title claude sets via OSC (a summary of the session), or null. */
 	private sessionTitle: string | null = null;
+	/**
+	 * Stable id for claude's `--session-id`/`--resume`, persisted in the leaf
+	 * state so a restored tab resumes the same conversation. Null until the
+	 * first auto-launch generates one (or a restore hydrates it).
+	 */
+	private sessionId: string | null = null;
+	/**
+	 * Whether claude has already created this session (via `--session-id`).
+	 * A fresh session launches with `--session-id` (which errors if the id
+	 * already exists); once created we persist this so a restore uses
+	 * `--resume` instead.
+	 */
+	private sessionCreated = false;
 	/** Process-wide sequence so concurrent sessions never collide on a
 	 *  pasted-image filename (the timestamp alone is only 1s-resolution). */
 	private static pasteSeq = 0;
@@ -41,6 +56,28 @@ export class ClaudeTerminalView extends ItemView {
 
 	getDisplayText(): string {
 		return this.sessionTitle ?? "Claude Code";
+	}
+
+	/** Persist the session identity into the saved workspace layout. */
+	getState(): Record<string, unknown> {
+		return {
+			...super.getState(),
+			sessionId: this.sessionId,
+			sessionCreated: this.sessionCreated,
+		};
+	}
+
+	/** Hydrate the session identity when a tab is restored from the layout. */
+	async setState(state: unknown, result: ViewStateResult): Promise<void> {
+		const s = (state ?? {}) as {
+			sessionId?: string;
+			sessionCreated?: boolean;
+		};
+		if (s.sessionId) {
+			this.sessionId = s.sessionId;
+			this.sessionCreated = s.sessionCreated ?? this.sessionCreated;
+		}
+		await super.setState(state, result);
 	}
 
 	getIcon(): string {
@@ -144,12 +181,37 @@ export class ClaudeTerminalView extends ItemView {
 		}
 
 		const cwd = this.resolveCwd();
+		// Resolve this tab's persisted session identity. setState may not have
+		// run yet, so read the leaf's saved state directly as the source of
+		// truth (populated for tabs restored from a previous Obsidian run).
+		const saved = this.leaf.getViewState().state as
+			| { sessionId?: string; sessionCreated?: boolean }
+			| undefined;
+		if (saved?.sessionId) {
+			this.sessionId = saved.sessionId;
+			this.sessionCreated = saved.sessionCreated ?? false;
+		}
+
 		// On auto-launch, exec claude directly via the login+interactive shell
 		// (-lic) so it inherits the user's PATH without the shell echoing a
 		// typed "claude" command. Otherwise open a normal interactive shell.
-		const args = settings.autoLaunch
-			? ["-l", "-i", "-c", settings.claudeCommand]
-			: ["-l"];
+		let newlyCreated = false;
+		let args: string[];
+		if (settings.autoLaunch) {
+			let cmd: string;
+			if (this.sessionId && this.sessionCreated) {
+				// Restored tab — resume the prior conversation.
+				cmd = `${settings.claudeCommand} --resume ${this.sessionId}`;
+			} else {
+				// New session — assign a stable id so it can be resumed later.
+				if (!this.sessionId) this.sessionId = randomUUID();
+				cmd = `${settings.claudeCommand} --session-id ${this.sessionId}`;
+				newlyCreated = true;
+			}
+			args = ["-l", "-i", "-c", cmd];
+		} else {
+			args = ["-l"];
+		}
 		try {
 			this.ptyProc = pty.spawn(settings.shell, args, {
 				name: "xterm-256color",
@@ -161,6 +223,13 @@ export class ClaudeTerminalView extends ItemView {
 		} catch (err) {
 			this.showSpawnError(err);
 			return;
+		}
+
+		// Persist a freshly-created session's id so a future restore resumes
+		// it (with --resume) rather than retrying --session-id, which errors.
+		if (newlyCreated) {
+			this.sessionCreated = true;
+			this.app.workspace.requestSaveLayout();
 		}
 
 		this.ptyProc.onData((data) => this.term?.write(data));
