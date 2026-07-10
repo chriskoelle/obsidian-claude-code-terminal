@@ -46,8 +46,44 @@ export default class ClaudeCodePlugin extends Plugin {
 		this.addCommand({
 			id: "new-claude-code-session",
 			name: "New Claude Code session",
-			callback: () => {
-				void this.newSession();
+			// Gate on focus so a bound key (e.g. Cmd+T) only opens a session
+			// when you're already in one — not while editing a note. Use the
+			// ribbon, "Open Claude Code terminal", or the header "+" to open
+			// the first session.
+			checkCallback: (checking) => {
+				if (!this.sessionHasFocus()) return false;
+				if (!checking) void this.newSession();
+				return true;
+			},
+		});
+
+		this.addCommand({
+			id: "next-claude-code-session",
+			name: "Next Claude Code session",
+			checkCallback: (checking) => {
+				if (
+					this.app.workspace.getLeavesOfType(VIEW_TYPE_CLAUDE)
+						.length < 2
+				) {
+					return false;
+				}
+				if (!checking) this.cycleSession(1);
+				return true;
+			},
+		});
+
+		this.addCommand({
+			id: "previous-claude-code-session",
+			name: "Previous Claude Code session",
+			checkCallback: (checking) => {
+				if (
+					this.app.workspace.getLeavesOfType(VIEW_TYPE_CLAUDE)
+						.length < 2
+				) {
+					return false;
+				}
+				if (!checking) this.cycleSession(-1);
+				return true;
 			},
 		});
 
@@ -191,6 +227,51 @@ export default class ClaudeCodePlugin extends Plugin {
 		workspace.revealLeaf(leaf);
 		if (leaf.view instanceof ClaudeTerminalView) {
 			leaf.view.focusTerminal();
+		}
+	}
+
+	/**
+	 * Move focus to the next (delta +1) or previous (delta -1) Claude session,
+	 * wrapping around. Starts from whichever session currently holds keyboard
+	 * focus; the terminal owns focus (xterm's textarea) rather than the leaf,
+	 * so we locate the active session by which view contains the focused
+	 * element rather than relying on workspace.activeLeaf.
+	 */
+	/**
+	 * Index of the Claude session that currently holds keyboard focus, or -1.
+	 * Focus lives in xterm's textarea (a descendant of the view), so we test
+	 * containment of document.activeElement rather than workspace.activeLeaf.
+	 */
+	private focusedSessionIndex(leaves: WorkspaceLeaf[]): number {
+		return leaves.findIndex(
+			(leaf) =>
+				leaf.view instanceof ClaudeTerminalView &&
+				leaf.view.containerEl.contains(document.activeElement),
+		);
+	}
+
+	/** True when keyboard focus is currently inside a Claude session. */
+	sessionHasFocus(): boolean {
+		return (
+			this.focusedSessionIndex(
+				this.app.workspace.getLeavesOfType(VIEW_TYPE_CLAUDE),
+			) !== -1
+		);
+	}
+
+	private cycleSession(delta: number): void {
+		const { workspace } = this.app;
+		const leaves = workspace.getLeavesOfType(VIEW_TYPE_CLAUDE);
+		if (leaves.length < 2) return;
+
+		let current = this.focusedSessionIndex(leaves);
+		if (current === -1) current = 0;
+
+		const next = (current + delta + leaves.length) % leaves.length;
+		const target = leaves[next];
+		void workspace.revealLeaf(target);
+		if (target.view instanceof ClaudeTerminalView) {
+			target.view.focusTerminal();
 		}
 	}
 
