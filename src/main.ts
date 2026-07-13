@@ -6,6 +6,7 @@ import {
 	setIcon,
 } from "obsidian";
 import { spawn } from "child_process";
+import { randomUUID } from "crypto";
 import * as path from "path";
 import { ClaudeTerminalView, VIEW_TYPE_CLAUDE } from "./view";
 import {
@@ -224,7 +225,11 @@ export default class ClaudeCodePlugin extends Plugin {
 		} else {
 			leaf = workspace.getRightLeaf(false);
 			if (!leaf) return;
-			await leaf.setViewState({ type: VIEW_TYPE_CLAUDE, active: true });
+			await leaf.setViewState({
+				type: VIEW_TYPE_CLAUDE,
+				active: true,
+				state: { sessionId: randomUUID() },
+			});
 		}
 
 		workspace.revealLeaf(leaf);
@@ -243,7 +248,11 @@ export default class ClaudeCodePlugin extends Plugin {
 		const { workspace } = this.app;
 		const leaf = workspace.getRightLeaf(true);
 		if (!leaf) return;
-		await leaf.setViewState({ type: VIEW_TYPE_CLAUDE, active: true });
+		await leaf.setViewState({
+			type: VIEW_TYPE_CLAUDE,
+			active: true,
+			state: { sessionId: randomUUID() },
+		});
 		workspace.revealLeaf(leaf);
 		if (leaf.view instanceof ClaudeTerminalView) {
 			leaf.view.focusTerminal();
