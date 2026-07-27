@@ -270,12 +270,18 @@ export class ClaudeTerminalView extends ItemView {
 				// No saved transcript yet (new tab, or a never-used session
 				// that claude never wrote): assign/keep a stable id and create
 				// it. --session-id succeeds because the id isn't in use.
-				if (!this.sessionId) {
-					this.sessionId = randomUUID();
-					this.app.workspace.requestSaveLayout();
-				}
+				if (!this.sessionId) this.sessionId = randomUUID();
 				cmd = `${settings.claudeCommand} --session-id ${this.sessionId}`;
 			}
+			// Persist the id into the saved layout NOW, on every launch — not
+			// just when we mint a fresh one. New sessions get their id from
+			// setState() (via setViewState in newSession/activateView), so the
+			// !this.sessionId branch above never fires for them; without this
+			// explicit save the id lives only in memory, and a quit before
+			// Obsidian's debounced auto-save flushes loses it — leaving a stale
+			// older leaf to be restored instead. requestSaveLayout() is
+			// debounced and idempotent, so calling it each launch is cheap.
+			this.app.workspace.requestSaveLayout();
 			args = ["-l", "-i", "-c", cmd];
 		} else {
 			args = ["-l"];
