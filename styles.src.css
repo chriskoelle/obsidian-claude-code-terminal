@@ -18,9 +18,9 @@
 .claude-terminal-header {
 	display: flex;
 	align-items: center;
-	gap: 6px;
+	gap: 5px;
 	flex: 0 0 auto;
-	padding: 6px 8px 9px;
+	padding: 3px 6px 4px;
 	border-bottom: 1px solid var(--background-modifier-border);
 	color: var(--text-muted);
 	font-size: var(--font-ui-smaller);
@@ -34,8 +34,8 @@
 }
 
 .claude-terminal-header-icon .svg-icon {
-	width: 15px;
-	height: 15px;
+	width: 13px;
+	height: 13px;
 }
 
 .claude-terminal-header-title {
@@ -62,8 +62,8 @@
 }
 
 .claude-terminal-header-action .svg-icon {
-	width: 15px;
-	height: 15px;
+	width: 13px;
+	height: 13px;
 }
 
 .claude-terminal {
