@@ -23,7 +23,7 @@ billing are all handled by the CLI exactly as in your normal terminal.
 
 - Desktop Obsidian only (`isDesktopOnly` — node-pty is a native module).
 - The [`claude`](https://code.claude.com) CLI installed and logged in.
-- Node and npm to build the plugin. A C/C++ toolchain (Xcode Command Line
+- Node 22.12 or newer, and npm, to build the plugin. A C/C++ toolchain (Xcode Command Line
   Tools on macOS) is only needed for the optional node-pty rebuild fallback
   below — not for a normal install.
 
